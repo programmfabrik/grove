@@ -1,5 +1,5 @@
 import { api } from '../api'
-import type { Checks } from '../types'
+import type { CheckRun, Checks } from '../types'
 import { fmtAgo, fmtDur } from '../lib/format'
 
 // What GitHub is doing about the commit this checkout pushed, on the line the
@@ -85,6 +85,8 @@ export function ChecksDialog({
   onClose: () => void
 }) {
   const here = checksHere(checks, head)
+  const runs = inOrder(checks.runs ?? [])
+  const waiting = runs.filter((r) => r.status !== 'completed').length
   const go = (url?: string) => {
     if (!url) return
     // a window has no tabs to open one in; the browser you are signed in to does
@@ -101,8 +103,10 @@ export function ChecksDialog({
           <p className="dim ck-head">
             <span className={'ci ci-' + checks.state} />
             <span>
-              {checkSummary(checks)} · <span className="mono">{(checks.sha ?? '').slice(0, 8)}</span>, the
-              commit the remote has
+              {checkSummary(checks)}
+              {checks.state === 'pending' && runs.length > 0 && ` · ${runs.length - waiting} of ${runs.length} done`}
+              {' · '}
+              <span className="mono">{(checks.sha ?? '').slice(0, 8)}</span>, the commit the remote has
             </span>
           </p>
           {!here && head && (
@@ -112,17 +116,15 @@ export function ChecksDialog({
             </p>
           )}
           <div className="ck-runs">
-            {(checks.runs ?? []).map((r, i) => {
+            {runs.map((r, i) => {
               const start = r.started_at ? Date.parse(r.started_at) : NaN
               const end = r.completed_at ? Date.parse(r.completed_at) : Date.now()
               const took = isFinite(start) ? fmtDur(end - start) : ''
-              const state =
-                r.status !== 'completed' ? 'pending' : ok(r.conclusion) ? 'success' : 'failure'
               return (
                 <button key={i} className="ck-run" onClick={() => go(r.url)} title={r.url || ''}>
-                  <span className={'ci ci-' + state} />
+                  <span className={'ci ci-' + runState(r)} />
                   <span className="ck-run-name">{r.name}</span>
-                  <span className="ck-run-state dim">{r.conclusion || r.status.replace('_', ' ')}</span>
+                  <span className="ck-run-state dim">{runWord(r)}</span>
                   <span className="ck-run-took dim mono">{took}</span>
                 </button>
               )
@@ -146,4 +148,37 @@ export function ChecksDialog({
 // what GitHub counts as not-a-failure
 function ok(conclusion?: string) {
   return conclusion === 'success' || conclusion === 'neutral' || conclusion === 'skipped'
+}
+
+function runState(r: CheckRun): 'failure' | 'pending' | 'success' {
+  return r.status !== 'completed' ? 'pending' : ok(r.conclusion) ? 'success' : 'failure'
+}
+
+// runWord is the state in a word or two. GitHub's in_progress is what the
+// header calls running; queued and waiting are not running yet, and say so.
+function runWord(r: CheckRun): string {
+  if (r.status === 'in_progress') return 'running'
+  return (r.conclusion || r.status).replace(/_/g, ' ')
+}
+
+// inOrder puts what failed first and what is still going next — the jobs the
+// header's colour and "running 3h" are about — and the rest in the order they
+// ran. GitHub's own order is none: six shards that ran one after the other
+// came back as 2 4 3 5 6 1, the one still running among them.
+function inOrder(runs: CheckRun[]): CheckRun[] {
+  const rank = { failure: 0, pending: 1, success: 2 }
+  return [...runs].sort(
+    (a, b) =>
+      rank[runState(a)] - rank[runState(b)] ||
+      byStart(a, b) ||
+      a.name.localeCompare(b.name, undefined, { numeric: true }),
+  )
+}
+
+// GitHub's timestamps are all UTC and all one length, so they compare as text;
+// one not started yet goes after those that have
+function byStart(a: CheckRun, b: CheckRun): number {
+  const x = a.started_at || '~'
+  const y = b.started_at || '~'
+  return x < y ? -1 : x > y ? 1 : 0
 }
